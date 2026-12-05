@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1f3a5f">
+<title>Famiglia</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f2f4f7;color:#1c2430;font-size:16px}
+  header{background:#1f3a5f;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:2}
+  header h1{font-size:19px;margin:0;flex:1;overflow-wrap:anywhere}
+  header a{color:#fff;text-decoration:none;font-size:26px;line-height:1;padding:2px 8px}
+  main{max-width:640px;margin:0 auto;padding:16px}
+  .btn{display:block;width:100%;border:0;border-radius:10px;padding:14px;font:inherit;font-weight:600;cursor:pointer;text-align:center;text-decoration:none;background:#dde3ec;color:#1c2430;margin-bottom:10px}
+  .btn.primary{background:#1f6feb;color:#fff}
+  .btn.danger{background:#c62828;color:#fff}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .tile{min-height:120px;border-radius:14px;background:#fff;border:1px solid #d5dbe5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-decoration:none;color:inherit;font-weight:600;text-align:center;padding:8px}
+  .tile span{font-size:36px}
+  .tile.free{border-style:dashed;color:#9aa4b2;background:transparent}
+  .thing{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;background:#fff;border:2px solid #d5dbe5;padding:16px;overflow-wrap:anywhere}
+  .thing small{font-weight:500;text-align:right}
+  .thing.red{background:#c62828;border-color:#c62828;color:#fff}
+  .thing.orange{border-color:#e58a00;background:#fff4df}
+  .card{background:#fff;border-radius:12px;padding:14px;margin-bottom:12px;border-left:6px solid #2e8b57;overflow-wrap:anywhere}
+  .card.red{border-color:#c62828;background:#fdecec}
+  .card.orange{border-color:#e58a00}
+  .card.old{border-color:#b6beca;opacity:.75}
+  .card h3{margin:0 0 6px;font-size:17px}
+  .card p{margin:3px 0}
+  .badge{font-size:12px;font-weight:700;text-transform:uppercase}
+  .row{display:flex;gap:8px;margin-top:10px}
+  .row .btn{margin:0;padding:10px}
+  label{display:block;font-weight:600;margin:0 0 4px}
+  input,select{width:100%;padding:12px;font:inherit;border:1px solid #b9c2d0;border-radius:8px;margin-bottom:14px;background:#fff;color:inherit}
+  label.check{display:flex;gap:10px;align-items:center;font-weight:500;margin-bottom:14px}
+  label.check input{width:22px;height:22px;margin:0}
+  .box{background:#fff;border-radius:12px;padding:14px;margin-bottom:14px}
+  .box .btn:last-child{margin-bottom:0}
+  .muted{color:#66707f;font-size:14px}
+  .warn{background:#fff4df;border:1px solid #e58a00;border-radius:10px;padding:10px;font-size:14px;margin-bottom:12px}
+  [hidden]{display:none!important}
+  dialog{border:0;border-radius:14px;padding:18px;width:min(92vw,380px)}
+  dialog::backdrop{background:rgba(0,0,0,.55)}
+  dialog .btn:last-child{margin-bottom:0}
+</style>
+</head>
+<body>
+<header><a id="back" href="#" aria-label="Indietro">‹</a><h1 id="title"></h1></header>
+<main>
+  <div id="notice" class="warn" hidden></div>
+  <div id="view"></div>
+</main>
+<dialog id="dlg"></dialog>
+
+<script type="module">
+/* ================= CONFIGURAZIONE ================= */
+// Dati del progetto Firebase "famiglia"
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCUWGSj6h-GNReUtdZb70vKitc4uLrvsms",
+  authDomain: "famiglia-a22ea.firebaseapp.com",
+  projectId: "famiglia-a22ea",
+  storageBucket: "famiglia-a22ea.firebasestorage.app",
+  messagingSenderId: "541101326762",
+  appId: "1:541101326762:web:9bc16bcf1da028ddee6bd3"
+};
+// Tasti del menu iniziale: per usare un tasto libero, sostituisci null con {nome, icona, link}
+const MENU = [
+  {nome:"Ricettario",     icona:"🍝", link:"https://masguidolin.github.io/ricettario/"},
+  {nome:"Diario di viaggio", icona:"✈️", link:"https://masguidolin.github.io/Trip-planner/"},
+  {nome:"Manutenzioni",   icona:"🔧", link:"#man"},
+  null, null, null
+];
+const GIORNI_PREAVVISO = 30, KM_PREAVVISO = 1000;
+
+/* ================= DATI ================= */
+const COLL = {cose:"mf_cose", tipi:"mf_tipi", interventi:"mf_interventi"};
+const LS = "manutenzioniFamiglia";
+const db = {cose:{}, tipi:{}, interventi:{}};
+let ready = false, fire = null;
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+const list = k => Object.entries(db[k]).map(([id,v]) => ({...v, id}));
+const notice = msg => { $("#notice").textContent = msg; $("#notice").hidden = !msg; };
+const fail = e => { console.error(e); notice("Errore di salvataggio/lettura: " + (e.code || e.message)); };
+
+// ops: [{c:"cose", id:"..", data:{..} | null}]  (data null = cancella)
+function commit(ops){
+  for(const o of ops){
+    if(o.data) db[o.c][o.id] = o.data; else delete db[o.c][o.id];
+  }
+  if(fire){
+    for(let i=0; i<ops.length; i+=400){
+      const batch = fire.writeBatch(fire.store);
+      for(const o of ops.slice(i,i+400)){
+        const ref = fire.doc(fire.store, COLL[o.c], o.id);
+        o.data ? batch.set(ref, o.data) : batch.delete(ref);
+      }
+      batch.commit().catch(fail);   // senza await: funziona anche offline
+    }
+  } else {
+    try { localStorage.setItem(LS, JSON.stringify(db)); } catch(e){ fail(e); }
+  }
+}
+
+async function start(){
+  if(!FIREBASE_CONFIG.apiKey){
+    try { Object.assign(db, JSON.parse(localStorage.getItem(LS)) || {}); } catch(e){ fail(e); }
+    notice("Modalità di prova: i dati sono salvati solo su questo dispositivo (Firebase non configurato).");
+    ready = true; render(); return;
+  }
+  render();
+  try{
+    const base = "https://www.gstatic.com/firebasejs/10.12.2/";
+    const [{initializeApp},{getAuth,signInAnonymously},fs] = await Promise.all([
+      import(base+"firebase-app.js"), import(base+"firebase-auth.js"), import(base+"firebase-firestore.js")]);
+    const app = initializeApp(FIREBASE_CONFIG);
+    await signInAnonymously(getAuth(app));
+    const store = fs.initializeFirestore(app, {localCache: fs.persistentLocalCache({tabManager: fs.persistentMultipleTabManager()})});
+    fire = {store, doc:fs.doc, writeBatch:fs.writeBatch};
+    const loaded = new Set();
+    for(const k of Object.keys(COLL)){
+      fs.onSnapshot(fs.collection(store, COLL[k]), snap => {
+        db[k] = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
+        loaded.add(k);
+        const first = !ready;
+        ready = loaded.size === 3;
+        // non ridisegna i moduli mentre stai scrivendo
+        if(ready && (first || !/^#(new|edit)/.test(location.hash))) render();
+      }, fail);
+    }
+  }catch(e){ fail(e); }
+}
+
+/* ================= CALCOLI ================= */
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+const days = d => Math.round((Date.parse(d) - Date.parse(today())) / 86400000);
+const fmtDate = d => d ? d.split("-").reverse().join("/") : "—";
+const fmtKm = n => n == null ? "—" : n.toLocaleString("it-IT") + " km";
+const fmtEur = n => n.toLocaleString("it-IT", {style:"currency", currency:"EUR"});
+const ofThing = id => list("interventi").filter(i => i.cosaId === id)
+  .sort((a,b) => b.data.localeCompare(a.data) || b.creato - a.creato);
+const kmNow = c => {
+  const all = [c.kmAttuali, ...ofThing(c.id).map(i => i.km)].filter(n => n != null);
+  return all.length ? Math.max(...all) : null;
+};
+// Conta solo l'ultimo intervento di ogni tipo: quelli precedenti sono storico
+function withStatus(c){
+  const seen = new Set(), km = c.auto ? kmNow(c) : null;
+  return ofThing(c.id).map(i => {
+    if(seen.has(i.tipoId)) return {...i, stato:"old"};
+    seen.add(i.tipoId);
+    const g = i.scadenza ? days(i.scadenza) : null;
+    const k = c.auto && i.kmScadenza != null && km != null ? i.kmScadenza - km : null;
+    const stato = (g !== null && g < 0) || (k !== null && k <= 0) ? "red"
+      : (g !== null && g <= GIORNI_PREAVVISO) || (k !== null && k <= KM_PREAVVISO) ? "orange" : "ok";
+    return {...i, stato};
+  });
+}
+const parseKm = s => { const n = s.replace(/[.\s]/g,""); return n === "" ? null : /^\d+$/.test(n) ? Number(n) : NaN; };
+const parseEur = s => {
+  let n = s.replace(/[€\s]/g,"");
+  if(n === "") return null;
+  if(n.includes(",")) n = n.replace(/\./g,"").replace(",",".");
+  else if(/^\d{1,3}(\.\d{3})+$/.test(n)) n = n.replace(/\./g,"");
+  return /^\d+(\.\d+)?$/.test(n) ? Number(n) : NaN;
+};
+
+/* ================= FINESTRE ================= */
+function ask(html, buttons){
+  return new Promise(res => {
+    const d = $("#dlg");
+    d.innerHTML = html + buttons.map((b,i) => `<button class="btn ${b.cls||""}" data-i="${i}">${b.label}</button>`).join("");
+    d.oncancel = () => res(null);
+    d.onclick = e => {
+      const i = e.target.dataset.i;
+      if(i === undefined) return;
+      const input = d.querySelector("input");
+      const out = {v: buttons[i].value, text: input ? input.value.trim() : ""};
+      d.close(); res(out);
+    };
+    d.showModal();
+  });
+}
+// Doppia sicurezza: due conferme, la seconda con la parola CANCELLA da scrivere
+async function confirmDelete(what){
+  const a = await ask(`<h3>Cancellare?</h3><p>${esc(what)}</p>`,
+    [{label:"Annulla"}, {label:"Continua", cls:"danger", value:true}]);
+  if(!a?.v) return false;
+  const b = await ask(`<h3>Conferma definitiva</h3><p>Non si può annullare. Scrivi <b>CANCELLA</b>:</p><input autocomplete="off" autocapitalize="characters">`,
+    [{label:"Annulla"}, {label:"Cancella definitivamente", cls:"danger", value:true}]);
+  if(!b?.v) return false;
+  if(b.text.toUpperCase() !== "CANCELLA"){ await ask("<p>Parola non corretta: non ho cancellato nulla.</p>", [{label:"OK"}]); return false; }
+  return true;
+}
+const say = msg => ask(`<p>${esc(msg)}</p>`, [{label:"OK", cls:"primary"}]);
+
+/* ================= PAGINE ================= */
+const view = $("#view");
+const head = (t, back) => { $("#title").textContent = t; $("#back").hidden = back == null; $("#back").href = back || "#"; };
+const go = h => { if(location.hash === h) render(); else location.hash = h; };
+
+function pageMenu(){
+  head("Famiglia", null);
+  view.innerHTML = `<div class="grid">${MENU.map(m => m
+    ? `<a class="tile" href="${esc(m.link)}"><span>${m.icona}</span>${esc(m.nome)}</a>`
+    : `<div class="tile free">Libero</div>`).join("")}</div>`;
+}
+
+function pageList(){
+  head("Manutenzioni", "#");
+  const things = list("cose").sort((a,b) => a.nome.localeCompare(b.nome,"it"));
+  view.innerHTML = `<a class="btn primary" href="#new">＋ Aggiungi manutenzione</a>`
+    + (things.length ? "" : `<p class="muted">Ancora nulla: aggiungi la prima manutenzione.</p>`)
+    + things.map(c => {
+      const st = withStatus(c);
+      const red = st.filter(i => i.stato === "red").length, or = st.filter(i => i.stato === "orange").length;
+      return `<a class="btn thing ${red ? "red" : or ? "orange" : ""}" href="#item/${c.id}">
+        <span>${c.auto ? "🚗" : "🏠"} ${esc(c.nome)}</span>
+        <small>${red ? red + (red>1 ? " scadute" : " scaduta") : or ? or + " in scadenza" : ""}</small></a>`;
+    }).join("")
+    + `<div class="row"><a class="btn" href="#types">Gestisci tipi</a></div>
+       <div class="row"><button class="btn" id="exp">Salva backup</button><button class="btn" id="imp">Ripristina backup</button></div>
+       <input type="file" id="file" accept=".json,application/json" hidden>`;
+  $("#exp").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(db,null,2)], {type:"application/json"}));
+    a.download = `manutenzioni-${today()}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $("#imp").onclick = () => $("#file").click();
+  $("#file").onchange = async e => {
+    try{
+      const data = JSON.parse(await e.target.files[0].text());
+      if(!data.cose || !data.tipi || !data.interventi) throw new Error();
+      const r = await ask("<p>Il backup aggiunge le voci mancanti e sovrascrive quelle uguali. Procedo?</p>",
+        [{label:"Annulla"}, {label:"Ripristina", cls:"primary", value:true}]);
+      if(!r?.v) return;
+      commit(Object.keys(COLL).flatMap(c => Object.entries(data[c]).map(([id,d]) => ({c,id,data:d}))));
+      render();
+    }catch{ say("File di backup non valido."); }
+  };
+}
+
+function pageItem(id){
+  const c = db.cose[id] && {...db.cose[id], id};
+  if(!c) return go("#man");
+  head(c.nome, "#man");
+  const rows = withStatus(c);
+  const total = rows.reduce((s,i) => s + (i.spesa || 0), 0);
+  const label = {red:"Scaduta", orange:"In scadenza", ok:"In regola", old:"Storico"};
+  view.innerHTML = `<a class="btn primary" href="#new/${id}">＋ Aggiungi manutenzione</a>
+    <div class="box">${c.auto ? `<p>Km attuali: <b>${fmtKm(kmNow(c))}</b></p><button class="btn" id="km">Aggiorna km</button>` : ""}
+      <div>Spesa totale: <b>${fmtEur(total)}</b></div></div>`
+    + (rows.length ? "" : `<p class="muted">Nessuna manutenzione registrata.</p>`)
+    + rows.map(i => `<div class="card ${i.stato}">
+        <h3>${esc(db.tipi[i.tipoId]?.nome || "Tipo mancante")}</h3>
+        <span class="badge">${label[i.stato]}</span>
+        <p>Eseguita: <b>${fmtDate(i.data)}</b>${c.auto && i.km != null ? " · " + fmtKm(i.km) : ""}</p>
+        <p>Scadenza: <b>${fmtDate(i.scadenza)}</b>${c.auto && i.kmScadenza != null ? " · " + fmtKm(i.kmScadenza) : ""}</p>
+        ${i.spesa != null ? `<p>Spesa: ${fmtEur(i.spesa)}</p>` : ""}
+        <div class="row"><a class="btn" href="#edit/${i.id}">Modifica</a><button class="btn danger" data-del="${i.id}">Cancella</button></div>
+      </div>`).join("")
+    + `<div class="row"><button class="btn" id="ren">Modifica nome</button><button class="btn danger" id="delc">Cancella tutto</button></div>`;
+
+  if(c.auto) $("#km").onclick = async () => {
+    const r = await ask(`<label>Km attuali</label><input inputmode="numeric" value="${kmNow(c) ?? ""}">`,
+      [{label:"Annulla"}, {label:"Salva", cls:"primary", value:true}]);
+    if(!r?.v) return;
+    const km = parseKm(r.text);
+    if(Number.isNaN(km) || km === null) return say("Inserisci solo il numero dei km.");
+    const max = Math.max(0, ...ofThing(id).map(i => i.km ?? 0));
+    if(km < max) return say(`C'è già una manutenzione a ${fmtKm(max)}: correggi prima quella.`);
+    commit([{c:"cose", id, data:{...db.cose[id], kmAttuali:km}}]); render();
+  };
+  view.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    const i = db.interventi[b.dataset.del];
+    if(await confirmDelete(`${db.tipi[i.tipoId]?.nome || "Manutenzione"} del ${fmtDate(i.data)}`)){
+      commit([{c:"interventi", id:b.dataset.del, data:null}]); render();
+    }
+  });
+  $("#ren").onclick = async () => {
+    const r = await ask(`<label>Nome</label><input value="${esc(c.nome)}">`,
+      [{label:"Annulla"}, {label:"Salva", cls:"primary", value:true}]);
+    if(r?.v && r.text){ commit([{c:"cose", id, data:{...db.cose[id], nome:r.text}}]); render(); }
+  };
+  $("#delc").onclick = async () => {
+    if(await confirmDelete(`"${c.nome}" e tutte le sue manutenzioni (${rows.length})`)){
+      commit([{c:"cose", id, data:null}, ...rows.map(i => ({c:"interventi", id:i.id, data:null}))]);
+      go("#man");
+    }
+  };
+}
+
+function pageForm(editId, thingId){
+  const old = editId ? db.interventi[editId] : null;
+  if(editId && !old) return go("#man");
+  const sel = old?.cosaId || thingId || "";
+  const back = sel ? "#item/" + sel : "#man";
+  head(editId ? "Modifica manutenzione" : "Nuova manutenzione", back);
+  const opts = (k, cur) => list(k).sort((a,b) => a.nome.localeCompare(b.nome,"it"))
+    .map(x => `<option value="${x.id}" ${x.id===cur?"selected":""}>${esc(x.nome)}</option>`).join("");
+  view.innerHTML = `<form class="box" novalidate>
+    <label>Cosa</label>
+    <select id="cosa"><option value="">— scegli —</option>${opts("cose",sel)}<option value="+">＋ Aggiungi nuova…</option></select>
+    <div id="newCosa" hidden><label>Nome (es. Auto Panda, Caldaia)</label><input id="cosaNome">
+      <label class="check"><input type="checkbox" id="cosaAuto" checked> È un automezzo</label></div>
+    <label>Manutenzione</label>
+    <select id="tipo"><option value="">— scegli —</option>${opts("tipi",old?.tipoId)}<option value="+">＋ Aggiungi nuova…</option></select>
+    <div id="newTipo" hidden><label>Nuovo tipo (es. Tagliando, Revisione)</label><input id="tipoNome"></div>
+    <label>Data di esecuzione</label><input type="date" id="data" value="${old?.data || today()}">
+    <div class="auto"><label>Km all'esecuzione</label><input id="km" inputmode="numeric" value="${old?.km ?? ""}"></div>
+    <label>Data di scadenza</label><input type="date" id="scad" value="${old?.scadenza || ""}">
+    <div class="auto"><label>Km di scadenza</label><input id="kmS" inputmode="numeric" value="${old?.kmScadenza ?? ""}"></div>
+    <label>Spesa € (facoltativa)</label><input id="spesa" inputmode="decimal" value="${old?.spesa != null ? String(old.spesa).replace(".",",") : ""}">
+    <button class="btn primary">Salva</button><a class="btn" href="${back}">Annulla</a>
+  </form>`;
+  const isAuto = () => $("#cosa").value === "+" ? $("#cosaAuto").checked : !!db.cose[$("#cosa").value]?.auto;
+  const refresh = () => {
+    $("#newCosa").hidden = $("#cosa").value !== "+";
+    $("#newTipo").hidden = $("#tipo").value !== "+";
+    view.querySelectorAll(".auto").forEach(e => e.hidden = !isAuto());
+  };
+  view.querySelector("form").onchange = refresh;
+  if(!list("cose").length) $("#cosa").value = "+";
+  if(!list("tipi").length) $("#tipo").value = "+";
+  refresh();
+
+  view.querySelector("form").onsubmit = e => {
+    e.preventDefault();
+    let cosaId = $("#cosa").value, tipoId = $("#tipo").value;
+    const nomeC = $("#cosaNome").value.trim(), nomeT = $("#tipoNome").value.trim();
+    const auto = isAuto(), data = $("#data").value, scadenza = $("#scad").value;
+    const km = auto ? parseKm($("#km").value) : null, kmScadenza = auto ? parseKm($("#kmS").value) : null;
+    const spesa = parseEur($("#spesa").value);
+    if(!cosaId || (cosaId==="+" && !nomeC)) return say("Scegli o scrivi la cosa su cui hai fatto la manutenzione.");
+    if(!tipoId || (tipoId==="+" && !nomeT)) return say("Scegli o scrivi il tipo di manutenzione.");
+    if(!data) return say("Inserisci la data di esecuzione.");
+    if([km,kmScadenza,spesa].some(Number.isNaN)) return say("Controlla km e spesa: servono solo numeri.");
+    if(scadenza && scadenza < data) return say("La scadenza è prima della data di esecuzione.");
+    if(km != null && kmScadenza != null && kmScadenza <= km) return say("I km di scadenza devono superare quelli di esecuzione.");
+    const ops = [];
+    const same = (k,n) => list(k).find(x => x.nome.toLowerCase() === n.toLowerCase());
+    if(cosaId === "+"){
+      const found = same("cose", nomeC);
+      if(found) return say("Esiste già: sceglila dalla tendina.");
+      cosaId = uid(); ops.push({c:"cose", id:cosaId, data:{nome:nomeC, auto}});
+    }
+    if(tipoId === "+"){
+      tipoId = same("tipi", nomeT)?.id;
+      if(!tipoId){ tipoId = uid(); ops.push({c:"tipi", id:tipoId, data:{nome:nomeT}}); }
+    }
+    ops.push({c:"interventi", id:editId || uid(), data:{cosaId, tipoId, data, scadenza, km, kmScadenza, spesa, creato: old?.creato || Date.now()}});
+    commit(ops);
+    go("#item/" + cosaId);
+  };
+}
+
+function pageTypes(){
+  head("Tipi di manutenzione", "#man");
+  const types = list("tipi").sort((a,b) => a.nome.localeCompare(b.nome,"it"));
+  view.innerHTML = (types.length ? "" : `<p class="muted">Nessun tipo ancora inserito.</p>`)
+    + types.map(t => `<div class="box"><b>${esc(t.nome)}</b>
+      <div class="row"><button class="btn" data-ren="${t.id}">Modifica</button><button class="btn danger" data-del="${t.id}">Cancella</button></div></div>`).join("");
+  view.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.ren;
+    const r = await ask(`<label>Nome</label><input value="${esc(db.tipi[id].nome)}">`,
+      [{label:"Annulla"}, {label:"Salva", cls:"primary", value:true}]);
+    if(r?.v && r.text){ commit([{c:"tipi", id, data:{nome:r.text}}]); render(); }
+  });
+  view.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.del;
+    if(list("interventi").some(i => i.tipoId === id)) return say("Questo tipo è usato in almeno una manutenzione: non si può cancellare.");
+    if(await confirmDelete(`Tipo "${db.tipi[id].nome}"`)){ commit([{c:"tipi", id, data:null}]); render(); }
+  });
+}
+
+function render(){
+  if($("#dlg").open) $("#dlg").close();
+  const [page, id] = location.hash.slice(1).split("/");
+  if(!page) return pageMenu();
+  if(!ready){ head("Manutenzioni", "#"); view.innerHTML = `<p class="muted">Caricamento…</p>`; return; }
+  if(page === "item") pageItem(id);
+  else if(page === "new") pageForm(null, id);
+  else if(page === "edit") pageForm(id);
+  else if(page === "types") pageTypes();
+  else pageList();
+}
+addEventListener("hashchange", () => { render(); scrollTo(0,0); });
+start();
+</script>
+</body>
+</html>
