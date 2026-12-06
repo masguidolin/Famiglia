@@ -160,6 +160,23 @@ function withStatus(c){
     return {...i, stato};
   });
 }
+// Due liste di tipi: automezzi e altre cose. I tipi vecchi senza etichetta compaiono dove sono già stati usati
+const tipoInLista = (t, auto, keep) => {
+  if(auto === null || t.id === keep) return true;
+  if(t.auto !== undefined) return t.auto === auto;
+  const used = list("interventi").filter(i => i.tipoId === t.id).map(i => !!db.cose[i.cosaId]?.auto);
+  return !used.length || used.includes(auto);
+};
+// Scadenza più vicina di un tipo (ultimo intervento di ogni cosa della stessa lista)
+const tipoScadenza = (t, auto) => {
+  const latest = {};
+  for(const i of list("interventi")){
+    if(i.tipoId !== t.id || !!db.cose[i.cosaId]?.auto !== auto) continue;
+    const p = latest[i.cosaId];
+    if(!p || i.data > p.data || (i.data === p.data && i.creato > p.creato)) latest[i.cosaId] = i;
+  }
+  return Object.values(latest).map(i => i.scadenza).filter(Boolean).sort()[0] || null;
+};
 const parseKm = s => { const n = s.replace(/[.\s]/g,""); return n === "" ? null : /^\d+$/.test(n) ? Number(n) : NaN; };
 const parseEur = s => {
   let n = s.replace(/[€\s]/g,"");
@@ -249,7 +266,9 @@ function pageItem(id){
   const c = db.cose[id] && {...db.cose[id], id};
   if(!c) return go("#man");
   head(c.nome, "#man");
-  const rows = withStatus(c);
+  // prima le manutenzioni in corso per scadenza, poi lo storico
+  const rows = withStatus(c).sort((a,b) => (a.stato === "old") - (b.stato === "old")
+    || (a.stato === "old" ? 0 : (a.scadenza || "9999").localeCompare(b.scadenza || "9999")));
   const total = rows.reduce((s,i) => s + (i.spesa || 0), 0);
   const label = {red:"Scaduta", orange:"In scadenza", ok:"In regola", old:"Storico"};
   view.innerHTML = `<a class="btn primary" href="#new/${id}">＋ Aggiungi manutenzione</a>
@@ -309,7 +328,7 @@ function pageForm(editId, thingId){
     <div id="newCosa" hidden><label>Nome (es. Auto Panda, Caldaia)</label><input id="cosaNome">
       <label class="check"><input type="checkbox" id="cosaAuto" checked> È un automezzo</label></div>
     <label>Manutenzione</label>
-    <select id="tipo"><option value="">— scegli —</option>${opts("tipi",old?.tipoId)}<option value="+">＋ Aggiungi nuova…</option></select>
+    <select id="tipo"></select>
     <div id="newTipo" hidden><label>Nuovo tipo (es. Tagliando, Revisione)</label><input id="tipoNome"></div>
     <label>Data di esecuzione</label><input type="date" id="data" value="${old?.data || today()}">
     <div class="auto"><label>Km all'esecuzione</label><input id="km" inputmode="numeric" value="${old?.km ?? ""}"></div>
@@ -324,9 +343,24 @@ function pageForm(editId, thingId){
     $("#newTipo").hidden = $("#tipo").value !== "+";
     view.querySelectorAll(".auto").forEach(e => e.hidden = !isAuto());
   };
-  view.querySelector("form").onchange = refresh;
+  // la tendina dei tipi dipende da cosa è scelto (automezzo o altro) ed è ordinata per scadenza
+  const fillTipi = keep => {
+    const auto = $("#cosa").value === "" ? null : isAuto(), cur = $("#tipo").value;
+    const ts = list("tipi").filter(t => tipoInLista(t, auto, keep))
+      .map(t => ({...t, sc: auto === null ? null : tipoScadenza(t, auto)}))
+      .sort((a,b) => a.sc && b.sc ? a.sc.localeCompare(b.sc) : a.sc ? -1 : b.sc ? 1 : a.nome.localeCompare(b.nome,"it"));
+    $("#tipo").innerHTML = `<option value="">— scegli —</option>`
+      + ts.map(t => `<option value="${t.id}">${esc(t.nome)}${t.sc ? " · scade " + fmtDate(t.sc) : ""}</option>`).join("")
+      + `<option value="+">＋ Aggiungi nuova…</option>`;
+    const want = keep || cur;
+    $("#tipo").value = ts.some(t => t.id === want) || want === "+" ? want : (!ts.length && auto !== null ? "+" : "");
+  };
+  view.querySelector("form").onchange = e => {
+    if(e.target.id === "cosa" || e.target.id === "cosaAuto") fillTipi();
+    refresh();
+  };
   if(!list("cose").length) $("#cosa").value = "+";
-  if(!list("tipi").length) $("#tipo").value = "+";
+  fillTipi(old?.tipoId);
   refresh();
 
   view.querySelector("form").onsubmit = e => {
@@ -350,8 +384,8 @@ function pageForm(editId, thingId){
       cosaId = uid(); ops.push({c:"cose", id:cosaId, data:{nome:nomeC, auto}});
     }
     if(tipoId === "+"){
-      tipoId = same("tipi", nomeT)?.id;
-      if(!tipoId){ tipoId = uid(); ops.push({c:"tipi", id:tipoId, data:{nome:nomeT}}); }
+      tipoId = list("tipi").find(x => x.nome.toLowerCase() === nomeT.toLowerCase() && tipoInLista(x, auto))?.id;
+      if(!tipoId){ tipoId = uid(); ops.push({c:"tipi", id:tipoId, data:{nome:nomeT, auto}}); }
     }
     ops.push({c:"interventi", id:editId || uid(), data:{cosaId, tipoId, data, scadenza, km, kmScadenza, spesa, creato: old?.creato || Date.now()}});
     commit(ops);
@@ -361,15 +395,18 @@ function pageForm(editId, thingId){
 
 function pageTypes(){
   head("Tipi di manutenzione", "#man");
-  const types = list("tipi").sort((a,b) => a.nome.localeCompare(b.nome,"it"));
-  view.innerHTML = (types.length ? "" : `<p class="muted">Nessun tipo ancora inserito.</p>`)
-    + types.map(t => `<div class="box"><b>${esc(t.nome)}</b>
-      <div class="row"><button class="btn" data-ren="${t.id}">Modifica</button><button class="btn danger" data-del="${t.id}">Cancella</button></div></div>`).join("");
+  const sec = (auto, titolo) => {
+    const ts = list("tipi").filter(t => tipoInLista(t, auto)).sort((a,b) => a.nome.localeCompare(b.nome,"it"));
+    return `<h3>${titolo}</h3>` + (ts.length ? ts.map(t => `<div class="box"><b>${esc(t.nome)}</b>
+      <div class="row"><button class="btn" data-ren="${t.id}">Modifica</button><button class="btn danger" data-del="${t.id}">Cancella</button></div></div>`).join("")
+      : `<p class="muted">Nessun tipo.</p>`);
+  };
+  view.innerHTML = sec(true, "🚗 Automezzi") + sec(false, "🏠 Altre cose");
   view.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => {
     const id = b.dataset.ren;
     const r = await ask(`<label>Nome</label><input value="${esc(db.tipi[id].nome)}">`,
       [{label:"Annulla"}, {label:"Salva", cls:"primary", value:true}]);
-    if(r?.v && r.text){ commit([{c:"tipi", id, data:{nome:r.text}}]); render(); }
+    if(r?.v && r.text){ commit([{c:"tipi", id, data:{...db.tipi[id], nome:r.text}}]); render(); }
   });
   view.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
     const id = b.dataset.del;
